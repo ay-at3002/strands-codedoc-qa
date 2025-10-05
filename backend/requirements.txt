@@ -1,0 +1,33 @@
+# Core Web Framework
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic>=2.5.0
+python-dotenv>=1.0.0
+
+# Strands Agents Framework
+strands-agents>=1.0.0
+strands-agents-tools>=0.2.0
+ollama>=0.3.0  # Required for Strands OllamaModel
+
+# Embeddings & Vector Search
+sentence-transformers>=2.2.2
+
+# Code Parsing & Analysis
+tree-sitter>=0.21.0
+
+# Database (SQLite with FTS5/VSS for local vector search)
+# Using built-in sqlite3, no additional dependencies needed
+
+# Utils
+httpx>=0.25.2
+rich>=13.7.0
+python-multipart>=0.0.6
+
+# Optional: Enhanced features (recommended for full functionality)
+sqlite-vss>=0.1.0  # Advanced vector search
+tree-sitter-python>=0.21.0  # Python AST parsing
+tree-sitter-javascript>=0.21.0  # JavaScript/TypeScript AST parsing
+tree-sitter-go>=0.21.0  # Go AST parsing
+tree-sitter-rust>=0.21.0  # Rust AST parsing
+
+# AWS Bedrock removed - was placeholder and doesn't exist
