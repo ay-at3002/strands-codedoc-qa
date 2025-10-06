@@ -415,7 +415,7 @@ class RAGPipeline:
             print(f"Hybrid search failed, falling back to basic search: {e}")
             # Fallback to basic vector search
             query_embedding = self.embedding_model.encode(query)
-            relevant_chunks = self._vector_search(query_embedding, repo_id, top_k)
+            relevant_chunks = self._vector_search(query_embedding, repo_id, top_k, query)
 
             if not relevant_chunks:
                 return {
@@ -462,7 +462,7 @@ class RAGPipeline:
             }
         }
 
-    def _vector_search(self, query_embedding: np.ndarray, repo_id: Optional[str], top_k: int) -> List[Dict]:
+    def _vector_search(self, query_embedding: np.ndarray, repo_id: Optional[str], top_k: int, query: str = None) -> List[Dict]:
         """Perform vector similarity search"""
         # Convert to bytes for database search
         query_bytes = query_embedding.astype(np.float32).tobytes()
@@ -479,8 +479,8 @@ class RAGPipeline:
         results = []
         for chunk in chunks[:50]:  # Limit for performance
             # In practice, you'd retrieve stored embeddings and calculate similarity
-            # For now, using basic text matching
-            if any(word.lower() in chunk['content'].lower() for word in query_embedding.split()):
+            # For now, using basic text matching if query is provided
+            if query and any(word.lower() in chunk['content'].lower() for word in query.lower().split()):
                 results.append({
                     **chunk,
                     'similarity_score': 0.5  # Placeholder

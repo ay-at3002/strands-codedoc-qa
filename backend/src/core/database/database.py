@@ -193,11 +193,7 @@ class Database:
                       content, chunk_type, language, name, parent_context,
                       chunking_method, confidence, metadata_json))
 
-                # Also add to FTS table
-                conn.execute("""
-                    INSERT INTO chunks_fts (rowid, content, file_path, chunk_type, language)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (chunk_id, content, file_path, chunk_type, language or ''))
+                # FTS table automatically syncs with chunks table via content='chunks' configuration
 
                 return True
         except Exception as e:
@@ -348,6 +344,33 @@ class Database:
 
         except Exception as e:
             print(f"Error in manual vector search: {e}")
+            return []
+
+    def get_repositories(self) -> List[Dict[str, Any]]:
+        """Get all repositories"""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.execute("""
+                    SELECT id, name, path, status, created_at, updated_at
+                    FROM repositories
+                    ORDER BY updated_at DESC
+                """)
+
+                results = []
+                for row in cursor.fetchall():
+                    results.append({
+                        'id': row['id'],
+                        'name': row['name'],
+                        'path': row['path'],
+                        'status': row['status'],
+                        'created_at': row['created_at'],
+                        'updated_at': row['updated_at']
+                    })
+
+                return results
+        except Exception as e:
+            print(f"Error getting repositories: {e}")
             return []
 
     def get_repository_chunks(self, repository_id: str) -> List[Dict[str, Any]]:

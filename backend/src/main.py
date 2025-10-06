@@ -91,7 +91,16 @@ async def add_repository(repo_path: str):
 async def list_repositories():
     """List all indexed repositories"""
     try:
-        repos = git_ingestor.list_repositories()
+        # Get repositories from database instead of just filesystem
+        repos_data = db.get_repositories()
+        repos = []
+        for repo in repos_data:
+            # Add file count from chunks
+            chunk_count = len(db.get_repository_chunks(repo['id']))
+            repos.append({
+                **repo,
+                'file_count': chunk_count
+            })
         return {"repositories": repos}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to list repositories: {str(e)}")
