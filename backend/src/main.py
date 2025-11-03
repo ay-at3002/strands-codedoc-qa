@@ -5,11 +5,13 @@ A local RAG system for code repositories with citation support
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 import uvicorn
 import os
 import asyncio
+import json
 
 # Local imports - new modular structure
 from .config.settings import settings
@@ -107,12 +109,16 @@ async def list_repositories():
 
 @app.post("/api/query")
 async def query_repository(request: QueryRequest):
-    """Query a repository using Strands Agents RAG pipeline"""
-    result = await agents.query_repository(
-        query=request.query,
-        repo_id=request.repository_id
-    )
-    return QueryResponse(**result)
+    """Query a repository using Strands Agents RAG pipeline with streaming."""
+
+    async def stream_generator():
+        async for chunk in agents.query_repository(
+            query=request.query,
+            repo_id=request.repository_id
+        ):
+            yield json.dumps(chunk) + "\n"
+
+    return StreamingResponse(stream_generator(), media_type="application/json")
 
 @app.get("/api/repositories/{repo_id}/chunks")
 async def get_repository_chunks(repo_id: str):

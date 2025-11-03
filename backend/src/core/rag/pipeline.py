@@ -276,6 +276,8 @@ class RAGPipeline:
 
     def _process_with_ai_chunking(self, file_info: Dict, repo_id: str, content: str) -> List[Dict]:
         """Process file using AI-powered chunking"""
+        import json
+        chunks = []
         try:
             # Use chunking agent to analyze and chunk the file
             analysis_prompt = f"""
@@ -284,30 +286,100 @@ class RAGPipeline:
 
             File: {file_info['path']}
             Language: {file_info['extension']}
-            Content length: {len(content)} characters
 
             Content:
-            {content[:2000]}...  # Truncated for agent processing
+            {content[:4000]}...
 
-            Identify sections that AST parsing might miss:
-            1. Multi-line comments and documentation
-            2. Configuration blocks
-            3. Import statements and dependencies
-            4. Error handling patterns
-            5. Business logic sections
+            Identify sections that AST parsing might miss, such as:
+            - Multi-line comments and documentation blocks
+            - Configuration sections or data structures
+            - Groups of related import statements
+            - Complex business logic that isn't a single function
 
-            Return chunks that complement the AST-based parsing.
+            Return a JSON array of objects, where each object represents a chunk and has the following keys:
+            - "start_line": The starting line number of the chunk.
+            - "end_line": The ending line number of the chunk.
+            - "chunk_type": A descriptive type for the chunk (e.g., 'comment_block', 'configuration', 'business_logic').
+            - "name": A short, descriptive name for the chunk.
+
+            Example response:
+            [
+              {{
+                "start_line": 10,
+                "end_line": 25,
+                "chunk_type": "business_logic",
+                "name": "Process user payment"
+              }}
+            ]
             """
 
             # Get agent analysis
             analysis_result = self.chunking_agent(analysis_prompt)
 
-            # For now, create some complementary chunks
             # In a full implementation, we'd parse the agent's response
-            return []
+            # For now, let's assume the agent returns a JSON string
+            try:
+                ai_chunks = json.loads(str(analysis_result))
+            except json.JSONDecodeError:
+                print(f"AI chunking for {file_info['path']} returned invalid JSON: {analysis_result}")
+                return []
+
+            lines = content.split('\n')
+            for ai_chunk in ai_chunks:
+                start_line = ai_chunk.get('start_line')
+                end_line = ai_chunk.get('end_line')
+                chunk_type = ai_chunk.get('chunk_type', 'ai_chunk')
+                name = ai_chunk.get('name', 'AI-generated chunk')
+
+                if start_line is not None and end_line is not None:
+                    chunk_content = '\n'.join(lines[start_line - 1:end_line])
+                    chunk_id = hashlib.sha256(f"{repo_id}:{file_info['path']}:{start_line}:{end_line}".encode()).hexdigest()[:16]
+
+                    chunk_dict = {
+                        'id': chunk_id,
+                        'repository_id': repo_id,
+                        'file_path': file_info['path'],
+                        'start_line': start_line,
+                        'end_line': end_line,
+                        'content': chunk_content,
+                        'chunk_type': chunk_type,
+                        'language': file_info['extension'].lstrip('.'),
+                        'name': name,
+                        'parent_context': None,
+                        'metadata': {
+                            'chunking_method': 'ai',
+                            'confidence': 'medium'
+                        }
+                    }
+
+                    # Store chunk in database
+                    success = db.add_chunk(
+                        chunk_id=chunk_id,
+                        repository_id=repo_id,
+                        file_path=file_info['path'],
+                        start_line=start_line,
+                        end_line=end_line,
+                        content=chunk_content,
+                        chunk_type=chunk_type,
+                        language=file_info['extension'].lstrip('.'),
+                        name=name,
+                        parent_context=None,
+                        chunking_method='ai',
+                        confidence='medium',
+                        metadata=chunk_dict['metadata']
+                    )
+
+                    if success:
+                        # Generate and store embedding
+                        embedding = self.embedding_model.encode(chunk_content).tolist()
+                        embedding_bytes = np.array(embedding, dtype=np.float32).tobytes()
+                        db.add_embedding(chunk_id, embedding_bytes, settings.embedding_model)
+                        chunks.append(chunk_dict)
+
+            return chunks
 
         except Exception as e:
-            print(f"AI chunking failed: {e}")
+            print(f"AI chunking failed for {file_info['path']}: {e}")
             return []
 
     def _deduplicate_chunks(self, chunks: List[Dict]) -> List[Dict]:
@@ -393,74 +465,49 @@ class RAGPipeline:
 
         return chunks
 
-    def query_repository(self, query: str, repo_id: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
-        """Query repository using hybrid RAG with Strands Agents"""
-
-        # Use hybrid search for optimal retrieval
+    async def query_repository_stream(self, query: str, repo_id: Optional[str] = None, top_k: int = 5):
+        """Query repository using hybrid RAG with Strands Agents, streaming results."""
+        import asyncio
+        # Step 1: Hybrid search
         try:
-            relevant_chunks = self.hybrid_search.search(
-                query=query,
-                repo_id=repo_id,
-                limit=top_k
-            )
-
+            relevant_chunks = self.hybrid_search.search(query=query, repo_id=repo_id, limit=top_k)
             if not relevant_chunks:
-                return {
-                    "answer": "No relevant information found in the codebase.",
-                    "citations": [],
-                    "metadata": {"chunks_found": 0}
-                }
-
+                yield {"answer": "No relevant information found.", "citations": [], "metadata": {"status": "completed"}}
+                return
+            yield {"citations": self._extract_citations_from_response("", relevant_chunks), "metadata": {"status": "retrieving"}}
         except Exception as e:
-            print(f"Hybrid search failed, falling back to basic search: {e}")
-            # Fallback to basic vector search
-            query_embedding = self.embedding_model.encode(query)
-            relevant_chunks = self._vector_search(query_embedding, repo_id, top_k, query)
+            yield {"answer": f"Search failed: {e}", "citations": [], "metadata": {"status": "error"}}
+            return
 
-            if not relevant_chunks:
-                return {
-                    "answer": "No relevant information found in the codebase.",
-                    "citations": [],
-                    "metadata": {"chunks_found": 0}
-                }
+        # Step 2: Use retrieval agent
+        context_prompt = f"User query: {query}\n\nRelevant code chunks:\n{self._format_chunks_for_agent(relevant_chunks)}\n\nPlease analyze these code chunks and provide a comprehensive answer."
 
-        # Use retrieval agent to refine results
-        context_prompt = f"""
-        User query: {query}
+        # This part needs to be truly async if the agent library supports it.
+        # For now, we simulate async behavior.
+        analysis_result = await asyncio.to_thread(self.retrieval_agent, context_prompt)
 
-        Relevant code chunks found:
-        {self._format_chunks_for_agent(relevant_chunks)}
-
-        Please analyze these code chunks and provide a comprehensive answer to the user's query.
-        Focus on the most relevant information and explain how the code works.
-        """
-
-        analysis_result = self.retrieval_agent(context_prompt)
-
-        # Generate citations using citation agent
-        citation_prompt = f"""
-        Based on this analysis: {str(analysis_result)}
-
-        And these source chunks: {self._format_chunks_for_agent(relevant_chunks)}
-
-        Create accurate citations referencing specific file locations and line numbers.
-        Format as a JSON array of citation objects with file_path, start_line, end_line, and relevance_score.
-        """
-
-        citations_result = self.citation_agent(citation_prompt)
-
-        # Parse citations (simplified)
+        # Step 3: Generate citations
+        citation_prompt = f"Based on this analysis: {analysis_result}\n\nAnd these source chunks: {self._format_chunks_for_agent(relevant_chunks)}\n\nCreate accurate citations."
+        citations_result = await asyncio.to_thread(self.citation_agent, citation_prompt)
         citations = self._extract_citations_from_response(str(citations_result), relevant_chunks)
 
-        return {
+        yield {
             "answer": str(analysis_result),
             "citations": citations,
-            "metadata": {
-                "chunks_searched": len(relevant_chunks),
-                "repository_id": repo_id,
-                "agent_used": "strands_retrieval_agent"
-            }
+            "metadata": {"status": "completed"}
         }
+
+    def query_repository(self, query: str, repo_id: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
+        """Non-streaming version for compatibility."""
+        import asyncio
+        final_result = {}
+        async def run_stream():
+            nonlocal final_result
+            async for result in self.query_repository_stream(query, repo_id, top_k):
+                final_result.update(result)
+
+        asyncio.run(run_stream())
+        return final_result
 
     def _vector_search(self, query_embedding: np.ndarray, repo_id: Optional[str], top_k: int, query: str = None) -> List[Dict]:
         """Perform vector similarity search"""

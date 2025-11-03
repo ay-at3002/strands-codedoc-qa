@@ -109,22 +109,21 @@ class CodeDocAgents:
                 "status": "failed"
             }
 
-    async def query_repository(self, query: str, repo_id: Optional[str] = None) -> Dict[str, Any]:
+    async def query_repository(self, query: str, repo_id: Optional[str] = None):
         """
         Query repository using RAG pipeline with agent coordination
         """
         try:
             # Use the RAG pipeline for intelligent retrieval and Q&A
-            result = rag_pipeline.query_repository(
+            async for result in rag_pipeline.query_repository_stream(
                 query=query,
                 repo_id=repo_id,
                 top_k=5
-            )
-
-            return result
+            ):
+                yield result
 
         except Exception as e:
-            return {
+            yield {
                 "answer": f"Error processing query: {str(e)}",
                 "citations": [],
                 "metadata": {"status": "error", "error": str(e)}
